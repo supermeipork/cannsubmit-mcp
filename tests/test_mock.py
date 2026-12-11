@@ -249,8 +249,9 @@ def run() -> int:
               str(qr["quantum_ps"]))
         check("全部对齐", qr["all_aligned"] is True, f"检查 {qr['checked']}")
         c0 = d["cases"][0]
-        check("term 自洽", abs(c0["term"] - min(1, 3.5833333333333335 / 3.6) ** 1.8) < 1e-6)
-        check("headroom 自洽", abs(c0["headroom"] - (2 - 2 * c0["term"])) < 1e-6)
+        check("case_score 自洽", abs(c0["case_score"] - 100/(1+__import__("math").log(3.6/3.5833333333333335)/__import__("math").log(1.5))) < 1e-4,
+              str(c0["case_score"]))
+        check("headroom 自洽", abs(c0["headroom"] - (100 - c0["case_score"])/50) < 1e-5)
         check("sensitivity<0", c0["sensitivity_pt_per_us"] < 0,
               str(c0["sensitivity_pt_per_us"]))
         check("batch/pos 正确", c0["batch"] == 0 and c0["pos_in_batch"] == 0)
@@ -266,9 +267,9 @@ def run() -> int:
         check("score_source=ranking", sub2.score_source == "ranking")
         h = d2["aggregate"]["hidden"]
         check("可推导", h["derivable"] is True)
-        vs = d2["aggregate"]["visible"]["term_sum"]
-        check("总分自洽", abs((vs + h["term_sum"]) * 2 - 74.32) < 1e-6,
-              f"{(vs + h['term_sum']) * 2:.6f}")
+        vs = d2["aggregate"]["visible"]["case_score_sum"]
+        tot = (vs + h["case_score_sum"]) / 50
+        check("总分自洽", abs(tot - 74.32) < 1e-6, f"{tot:.6f}")
         check("implied_ratio>1", h["implied_ratio"] > 1, str(h["implied_ratio"]))
         check("估算耗时", h["estimated_time_mean_us"] is not None,
               str(h["estimated_time_mean_us"]))
@@ -281,7 +282,7 @@ def run() -> int:
         check("10 批", len(bs) == 10)
         check("批0 全可见", bs[0]["n_visible"] == 5)
         check("批1 全隐藏", bs[1]["n_visible"] == 0)
-        check("批0 有 term_sum", bs[0]["term_sum"] is not None)
+        check("批0 有 case_score_sum", bs[0]["case_score_sum"] is not None)
 
         print("\n[6] 幂等")
         c.cfg.idempotency_window = 300

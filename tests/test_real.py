@@ -97,19 +97,22 @@ def main() -> int:
         "index", "testcase_id", "type", "status", "verdict", "hidden", "visible",
         "batch", "pos_in_batch", "time_us", "best_time_us", "time_ticks",
         "best_ticks", "delta_ticks", "quantum_aligned", "precision_ratio",
-        "precision_ok", "ratio", "ratio_pct", "term", "term_pct", "contribution",
+        "precision_ok", "ratio", "ratio_pct", "case_score", "case_score_pct", "contribution",
         "headroom", "gap_pct", "us_to_max", "us_to_max_ticks",
         "sensitivity_pt_per_us", "at_tbest", "headroom_rank", "time_rank",
         "platform_score", "msg_len", "msg_class",
+        "case_score", "case_score_pct",
     }
     missing = need - set(d0)
     check("字段齐全", not missing, f"缺 {sorted(missing)}" if missing else f"{len(need)} 项")
     check("batch 正确", d0["batch"] == 0 and d0["pos_in_batch"] == 0)
     check("case5 属 batch1", s.cases[5].to_dict()["batch"] == 1)
-    check("term 公式自洽",
-          abs(c0.term - min(1, c0.best_time / c0.time) ** 1.8) < 1e-9)
-    check("headroom = 2-2term",
-          abs(c0.headroom - (2 - 2 * c0.term)) < 1e-9)
+    import math as _m
+    exp_cs = 100.0 if c0.time <= c0.best_time else 100.0/(1+_m.log(c0.time/c0.best_time)/_m.log(1.5))
+    check("case_score 对数公式自洽", abs(c0.case_score - exp_cs) < 1e-9,
+          f"{c0.case_score:.4f}")
+    check("contribution = cs/50", abs(c0.contribution - c0.case_score/50) < 1e-9)
+    check("headroom 自洽", abs(c0.headroom - (100-c0.case_score)/50) < 1e-9)
     check("delta_ticks 正确",
           c0.delta_ticks == c0.time_ticks - c0.best_ticks)
     check("headroom_rank 已填", c0.headroom_rank is not None, str(c0.headroom_rank))
@@ -119,20 +122,20 @@ def main() -> int:
     h = s.cases[5].to_dict()
     check("time 为 null", h["time_us"] is None)
     check("best 为 null", h["best_time_us"] is None)
-    check("term 为 null", h["term"] is None)
+    check("case_score 为 null", h["case_score"] is None)
     check("hidden=true", h["hidden"] is True)
     check("verdict 说明原因", "未下发" in h["verdict"], h["verdict"])
 
     # ── 聚合
     print("\n[6] 聚合统计")
     agg = s.visible_stats()
-    for k in ("time_us", "best_time_us", "overhead_us", "ratio", "term", "headroom"):
+    for k in ("time_us", "best_time_us", "overhead_us", "ratio", "case_score", "headroom"):
         st = agg.get(k) or {}
         check(f"{k} 统计完整",
               all(x in st for x in ("n", "sum", "mean", "median", "min", "max",
                                     "std", "cv_pct")),
               f"mean={st.get('mean')}")
-    check("term_sum", agg["term_sum"] is not None, str(agg["term_sum"]))
+    check("case_score_sum", agg["case_score_sum"] is not None, str(agg["case_score_sum"]))
     check("overhead_sum_ticks", agg["overhead_sum_ticks"] is not None,
           str(agg["overhead_sum_ticks"]))
     check("worst_case 已定位", agg["worst_case"] is not None,
@@ -145,7 +148,7 @@ def main() -> int:
     check("批 0 有 5 点", bs[0]["n"] == 5)
     check("批 0 全可见", bs[0]["n_visible"] == 5)
     check("批 1 全隐藏", bs[1]["n_visible"] == 0)
-    check("批 0 有 term_sum", bs[0]["term_sum"] is not None)
+    check("批 0 有 case_score_sum", bs[0]["case_score_sum"] is not None)
 
     # ── 隐藏反推
     print("\n[8] 隐藏 45 点聚合反推")
@@ -153,17 +156,18 @@ def main() -> int:
     s.score_source = "ranking_test"
     hst = s.hidden_stats()
     check("可推导", hst["derivable"] is True)
-    check("term_sum 有值", hst["term_sum"] is not None, str(hst["term_sum"]))
-    check("term_mean ∈ (0,1)", 0 < (hst["term_mean"] or 0) < 1, str(hst["term_mean"]))
+    check("case_score_sum 有值", hst["case_score_sum"] is not None, str(hst["case_score_sum"]))
+    check("case_score_mean ∈ (0,100)", 0 < (hst["case_score_mean"] or 0) <= 100,
+          str(hst["case_score_mean"]))
     check("implied_ratio > 1", (hst["implied_ratio"] or 0) > 1, str(hst["implied_ratio"]))
     check("估算耗时", hst["estimated_time_mean_us"] is not None,
           str(hst["estimated_time_mean_us"]))
-    vs = agg["term_sum"]
-    check("总分自洽", abs((vs + hst["term_sum"]) * 2 - 85.77) < 1e-6,
-          f"{(vs + hst['term_sum']) * 2:.4f}")
-    print(f"      Σvis={vs:.4f}  Σhid={hst['term_sum']:.4f}  "
-          f"implied_ratio={hst['implied_ratio']:.4f} "
-          f"est_time={hst['estimated_time_mean_us']:.4f}µs")
+    vs = agg["case_score_sum"]
+    tot = (vs + hst["case_score_sum"]) / 50
+    check("总分自洽", abs(tot - 85.77) < 1e-6, f"{tot:.4f}")
+    print(f"      Σvis={vs:.4f}  Σhid={hst['case_score_sum']:.4f}  "
+          f"均值分={(vs+hst['case_score_sum'])/50:.4f}  "
+          f"implied_ratio={hst['implied_ratio']:.4f}")
 
     print("\n[9] 投影")
     pj = s.projections()

@@ -127,11 +127,40 @@ python3 -m cannsubmit_mcp.server --transport streamable-http --port 8770
 
 ## 三、返回参数：为什么是这些
 
-### 计分公式（实测）
+### 计分公式（实测，已修正）
 
 ```
-score = 2 × Σ(50) min(1, tbest_i / time_i) ^ 1.8        满分 100
+单点得分  cs_i = 100 / (1 + log_1.5(t_i / T_i))        t_i ≤ T_i 时取 100
+提交总分  score = (1/50) Σ(50) cs_i                    满分 100
 ```
+
+`T_i` 是该点的 `best_time`。题目字段 `score_mode = 1` 对应这套。
+
+**幂律式（`2·Σ(b/t)^1.8`）已被真实数据证伪。** 判据在"极慢但 Pass"的样本上：
+
+| 可见平均比值 | 实测分 | 幂律预测 | 对数预测 |
+|---|---|---|---|
+| 466.96 | **6.83** | 0.00 | 6.19 |
+| 402.29 | **6.31** | 0.00 | 6.33 |
+| 399.67 | **6.44** | 0.00 | 6.34 |
+| 340.98 | **6.09** | 0.00 | 6.50 |
+
+比值 400 时幂律已归零（`e^-10.8 ≈ 0`），平台却给 6.3 分。对数式预测 6.33，实测 6.31。
+
+两种对数变体的区分：**逐点算分再平均（B1）** 优于 **先求和再套公式（B2）**——
+与实测相关系数 0.9790 vs 0.9707，高离散组平均偏差 2.72 vs 3.39，且有 1 个精确吻合样本
+（obs 26.2800 / B1 26.2789）。
+
+### ⚠️ `best_time` 会漂移
+
+同题同测点的 `best_time`，两天实测不同：
+
+```
+12-09:  [3.5833, 3.3767, 3.3967, 3.4667, 3.3933]
+12-11:  [3.5433, 3.2767, 3.3133, 3.3233, 3.2802]
+```
+
+所以 **跨日期比较历史分数不严谨**——分母变了。每次提交必须用当次返回的 `best_time` 重算。
 
 ### 单测点 33 项
 
@@ -148,8 +177,8 @@ score = 2 × Σ(50) min(1, tbest_i / time_i) ^ 1.8        满分 100
   "precision_ratio": 1.0, "precision_ok": true,
 
   "ratio": 1.207374, "ratio_pct": 120.737,
-  "term": 0.712345, "term_pct": 71.234,
-  "contribution": 1.424690, "headroom": 0.575310,
+  "case_score": 68.263700, "case_score_pct": 68.264,
+  "contribution": 1.365274, "headroom": 0.634726,
   "gap_pct": 20.737,
   "us_to_max": 0.743333, "us_to_max_ticks": 4460,
   "sensitivity_pt_per_us": -0.592622,
@@ -165,12 +194,16 @@ score = 2 × Σ(50) min(1, tbest_i / time_i) ^ 1.8        满分 100
 用浮点存会出现 `4.326666666666667` 这种无限小数，跨次比较会有 1e-15 级误差。
 整数 ticks 让 `delta`、`sum`、排序全部精确。
 
-**为什么 `sensitivity` 重要**：`t = tbest` 处约 **−1.0 分/µs**。
-比 tbest 慢 1µs 就少 1 分。这是优化优先级的唯一正确依据。
+**为什么 `sensitivity` 重要**：对数公式在 `t = T` 处的导数是
 
-**钳位陷阱**：`min(1, best/time)`。
-`time <= best_time` 时 `term` 恒为 1，**再快也不加分**。
-所以目标是"每个点压到 tbest 以内"，不是无限提速。
+```
+d(cs)/d(t) = −100 / (t · ln1.5)                (t=T 时)
+d(score)/d(t) = 上式 / 50
+```
+
+以 `t = 3.58 µs` 算 ≈ **−1.38 分/µs**。比 tbest 慢 1µs，总分掉 1.4 分。
+
+**钳位**：`t ≤ T` 时 `cs = 100`，**再快也不加分**。目标是把每个点压到 tbest 以内。
 
 ### 隐藏 45 点怎么"看到"
 
@@ -194,6 +227,16 @@ score = 2 × (Σvisible term + Σhidden term)
 
 **注意**：这是聚合值。单点 `time` 结构性不可得。
 `estimated_time_mean_us` 是**估算**，字段名带 `estimated_` 前缀以示区别。
+
+按对数公式反推：
+
+```
+Σhid_case_score = score × 50 − Σvis_case_score
+隐藏均值 = Σhid / 45
+隐含 ratio = 1.5^(100/隐藏均值 − 1)
+```
+
+实测榜首 85.77 分：`Σvis = 360.03`、`Σhid = 3928.47`、隐藏均值 87.30、隐含 ratio 1.0608。
 
 ### 量化：`time` 的最小粒度是 1/6000 µs
 
@@ -247,7 +290,54 @@ score = 2 × (Σvisible term + Σhidden term)
 
 ---
 
-## 四、参数缺口
+## 四、失败情况的详细返回
+
+`status != Pass` 时自动附带 `failure` 块，四种情况分开诊断：
+
+```json
+"failure": {
+  "status": "Runtime Error",
+  "score_impact": "ranking_submission_mode=latest，非 Pass 的提交会使榜单分为 0",
+  "n_failed_visible": 0,
+  "n_passed_visible": 5,
+  "n_skipped": 45,
+  "skipped_indices": [5,6,7,...],
+  "failed_cases": [],
+  "suspected_location": "隐藏点（不可见）",
+  "diagnosis": "全部 5 个可见点都 Pass，但整体状态是 Runtime Error。说明失败发生在隐藏点上，平台对隐藏点不下发 msg，所以拿不到具体报错。只能靠本地用例覆盖来复现。"
+}
+```
+
+这是**真实发生的情况**：你那条 `Runtime Error` 的提交，5 个可见点全 Pass，
+失败在隐藏点。这种时候 `failed_cases` 是空的，`diagnosis` 会明确告诉你原因。
+
+编译错误则直接给出原文：
+
+```json
+"failure": {
+  "suspected_location": "可见点 0（batch 0）",
+  "first_message": {
+    "case_index": 0, "case_status": "Compile Error", "msg_class": "compile",
+    "msg": "error: 'zzz' was not declared in this scope\n  line 42",
+    "truncated": false
+  }
+}
+```
+
+`Wrong Answer` 额外给 `precision`：
+
+```json
+"precision": {
+  "visible_ratios": [0], "min_ratio": 0, "n_below_1": 1,
+  "note": "precision_ratio < 1 表示精度超阈值；平台只给 0/1 附近的聚合值，不给逐元素误差"
+}
+```
+
+**`Skipped` 不计入 `failed_cases`** —— 它是"前面失败后平台没再跑"，不是独立失败。
+
+---
+
+## 五、参数缺口
 
 在 [`docs/PARAM_GAP.md`](docs/PARAM_GAP.md) 里逐项列了 **17 项拿不到的数据**
 和原因。分三类：
@@ -263,7 +353,7 @@ score = 2 × (Σvisible term + Σhidden term)
 
 ---
 
-## 五、测试
+## 六、测试
 
 ```bash
 PYTHONPATH=. python3 tests/test_mock.py    # 72/72  mock 全链路（不碰真平台）
@@ -276,7 +366,7 @@ PYTHONPATH=. python3 tests/test_real.py    # 62/62  真实平台响应（参数�
 
 ---
 
-## 六、平台行为备忘
+## 七、平台行为备忘
 
 ```
 冷却        180s，全局（跨题目、跨提交）
