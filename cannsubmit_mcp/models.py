@@ -475,7 +475,27 @@ class Submission:
             base["reason_unavailable"] = "可见点无 tbest，无法扣除"
             return base
 
+        # score<=0 时公式不成立：0 分是"未入榜/提交失败"，不是"所有点都 0 分"
+        if self.score <= 0:
+            base["derivable"] = False
+            base["reason_unavailable"] = (
+                f"score={self.score}（提交未入榜或失败），"
+                "score/2 − Σvis 不适用；只有真正得分的提交才能反推"
+            )
+            return base
+
         hs = self.score / PER_CASE_MAX - vs
+        # 合法性校验：Σhid 必须落在 (0, 45×2] 区间
+        # 超出说明可见点 term 之和与总分不自洽（可能 tbest 变了、或 score 不是同一次提交）
+        if hs <= 0 or hs > n_hid * PER_CASE_MAX:
+            base["derivable"] = False
+            base["reason_unavailable"] = (
+                f"反推结果越界（Σhid={hs:.4f}，合理区间 (0,{n_hid * PER_CASE_MAX:.0f}]）。"
+                "可能原因：score 与本次提交不匹配、或 tbest 已刷新导致可见项不自洽。"
+            )
+            base["raw_term_sum"] = _r(hs, 6)
+            return base
+
         mean_t = hs / n_hid
         # term = (b/t)^1.8  =>  t/b = term^(-1/1.8)
         implied_ratio = (mean_t ** (-1.0 / SCORE_EXP)) if mean_t > 0 else None
