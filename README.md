@@ -1,0 +1,290 @@
+# cannsubmit-mcp
+
+CANNJudge 提交/接返 MCP。**只有两个接口。**
+
+```
+submit(files, ...)  →  回执（sid + 配额 + 冷却 + payload 指纹）
+result(sid, ...)    →  全部参数（50 点逐项 + 聚合 + 隐藏反推 + 量化 + 上下文）
+```
+
+没有第三个工具。查配额、看榜单、验账号，都在 `submit` 的回执或 `result`
+的返回字段里。接口少一个，长期稳定性就多一分。
+
+---
+
+## 一、快速开始
+
+```bash
+pip install --break-system-packages mcp starlette uvicorn
+
+# 生成配置
+python3 -m cannsubmit_mcp.server --init-config
+# → ~/.cannsubmit/config.json，填入 lanes.<lane>.account.cookie 与 problem_id
+
+# stdio（Claude Code / Cursor 等 MCP 客户端）
+python3 -m cannsubmit_mcp.server
+
+# HTTP（标准 MCP over streamable-http）
+python3 -m cannsubmit_mcp.server --transport streamable-http --port 8770
+#   → http://127.0.0.1:8770/mcp
+```
+
+客户端配置：
+
+```json
+{
+  "mcpServers": {
+    "cannsubmit": {
+      "command": "python3",
+      "args": ["-m", "cannsubmit_mcp.server"],
+      "env": { "CJ_CONFIG": "/root/.cannsubmit/config.json" }
+    }
+  }
+}
+```
+
+---
+
+## 二、两个接口的契约
+
+### ① `submit` — 上传
+
+| 入参 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `files` | `[{path,content}]` | 必填 | path 在 `op_host/` `op_kernel/` `op_api/` 下，`.h`/`.cpp` |
+| `problem_id` | string | lane 配置 | |
+| `lane` | string | default_lane | 多账号隔离 |
+| `force` | bool | `false` | 绕过幂等键 |
+| `wait_cooldown` | bool | `true` | 冷却期内是否自动等；`false` 则直接报 `COOLDOWN` |
+| `guard_score` | bool | `true` | 提交前查榜分，有分则给 `guard_warning` |
+
+**返回回执（不等待判题）：**
+
+```json
+{
+  "ok": true,
+  "sid": "6b1bff0585ad43bbe08ba4ef",
+  "lane": "agy",
+  "problem_id": "6ad9878b3ff2fef7e8fe31c1",
+  "submit_at": 1765...,
+  "ack_at": 1765...,
+  "ack_latency_ms": 412.3,
+  "payload": {
+    "sha256": "19af977d...",
+    "n_files": 3, "n_bytes": 41203,
+    "files": [
+      {"path":"op_host/ct_tiling.cpp","bytes":12843,"lines":312,"sha256":"a1b2..."},
+      ...
+    ]
+  },
+  "quota": {"used_before":12,"used_after":13,"limit":50,"remaining_after":37,
+            "reset_at":"2026-12-11T16:00:00.000Z"},
+  "cooldown": {"waited_s":0.0,"next_allowed_in_s":192.0},
+  "guard_warning": null,
+  "warnings": null,
+  "requests": [{"method":"GET","path":"/api/problems/.../submission-quota",
+                "status":200,"ms":188.2,"attempts":1}],
+  "next": "result(sid='6b1bff0585ad43bbe08ba4ef')"
+}
+```
+
+上线前本地拦掉、**不消耗配额**的六种情况：
+
+| 检查 | 返回 |
+|---|---|
+| 路径/扩展名不在白名单 | `VALIDATION` |
+| 有 `main()`（kernel 由平台包入口） | `VALIDATION` |
+| > 20 文件 / 单文件 > 512KB | `VALIDATION` |
+| 同 payload 短窗口重发 | `BUSY` |
+| 配额已满 | `QUOTA` |
+| 冷却未过且 `wait_cooldown=false` | `COOLDOWN` |
+
+### ② `result` — 返回
+
+| 入参 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `sid` | string | 最近一次 | |
+| `lane` | string | default | |
+| `wait` | bool | `true` | 轮询到终态；`false` 则一次请求就返回 |
+| `deadline` | number | 600 | 轮询上限秒 |
+| `include_cases` | bool | `true` | 50 点逐项（false 时只剩聚合，体积 8.6KB） |
+| `include_msg` | bool | `false` | 失败测点原始报错 |
+| `include_raw` | bool | `false` | 平台原始响应快照 |
+| `include_requests` | bool | `false` | 请求日志 |
+| `include_files` | bool | `false` | 平台回显的文件清单 |
+| `with_ranking` | bool | `true` | 榜单位置 + 头名差距 |
+| `with_context` | bool | `false` | 赛题分值分布（940 队分位数）+ 题目提交量 |
+
+返回体积：
+
+| 模式 | 体积 |
+|---|---|
+| 仅聚合（`include_cases=false`） | 8.6 KB |
+| 含 cases | 41.8 KB |
+| 全量 + raw + requests + files | 82.4 KB |
+
+---
+
+## 三、返回参数：为什么是这些
+
+### 计分公式（实测）
+
+```
+score = 2 × Σ(50) min(1, tbest_i / time_i) ^ 1.8        满分 100
+```
+
+### 单测点 33 项
+
+```json
+{
+  "index": 0, "testcase_id": "6ad9878b...", "type": "default",
+  "status": "Pass", "verdict": "pass+20%", "hidden": false, "visible": true,
+  "batch": 0, "pos_in_batch": 0,
+
+  "time_us": 4.326667,        "best_time_us": 3.583333,
+  "time_ticks": 25960,        "best_ticks": 21500,     "delta_ticks": 4460,
+  "quantum_aligned": true,
+
+  "precision_ratio": 1.0, "precision_ok": true,
+
+  "ratio": 1.207374, "ratio_pct": 120.737,
+  "term": 0.712345, "term_pct": 71.234,
+  "contribution": 1.424690, "headroom": 0.575310,
+  "gap_pct": 20.737,
+  "us_to_max": 0.743333, "us_to_max_ticks": 4460,
+  "sensitivity_pt_per_us": -0.592622,
+  "at_tbest": false,
+
+  "headroom_rank": 2, "time_rank": 4,
+  "platform_score": 0,
+  "msg_len": 0, "msg_class": ""
+}
+```
+
+**为什么要有 `ticks`**：平台的 `time` 是 `N/6000 µs`（见下节），
+用浮点存会出现 `4.326666666666667` 这种无限小数，跨次比较会有 1e-15 级误差。
+整数 ticks 让 `delta`、`sum`、排序全部精确。
+
+**为什么 `sensitivity` 重要**：`t = tbest` 处约 **−1.0 分/µs**。
+比 tbest 慢 1µs 就少 1 分。这是优化优先级的唯一正确依据。
+
+**钳位陷阱**：`min(1, best/time)`。
+`time <= best_time` 时 `term` 恒为 1，**再快也不加分**。
+所以目标是"每个点压到 tbest 以内"，不是无限提速。
+
+### 隐藏 45 点怎么"看到"
+
+平台下发 `{"testcase_status":"Hidden","time":null,"best_time":null,"msg":""}`。
+但总分含它们，于是：
+
+```
+score = 2 × (Σvisible term + Σhidden term)
+=>  Σhidden = score/2 − Σvisible
+=>  隐藏均值 = Σhidden/45
+=>  隐含 ratio = term^(-1/1.8)
+```
+
+实测（榜首 85.77 分）：
+
+```
+Σvisible = 3.7553    Σhidden = 39.1297
+隐藏平均 term = 0.8695    隐含 ratio = 1.0808
+估算隐藏点平均耗时 = 3.7214 µs（用可见点 best 均值 × implied_ratio）
+```
+
+**注意**：这是聚合值。单点 `time` 结构性不可得。
+`estimated_time_mean_us` 是**估算**，字段名带 `estimated_` 前缀以示区别。
+
+### 量化：`time` 的最小粒度是 1/6000 µs
+
+这是本次新测出来的：
+
+**180 个不同耗时值，全部是 1/6000 µs 的整数倍。** 最小公共分母 6000。
+（×300 只有 130/180 命中，×3000 是 144/180，只有 ×6000 全覆盖。）
+
+```
+6000 = 3 × 2000
+```
+
+最自然的解释：**内部跑 3 次，每次以 1/2000 µs = 0.5 ns 计时，对外报均值**。
+
+三个实际含义：
+
+1. 可表示的最小差异 **166.67 ps** —— 小于它的改进在返回值里看不出来
+2. 报的是 3 次均值 —— 单次噪声被 √3 压掉，短期抖动比直觉小
+3. 可以精确做算术 —— 用 `ticks` 而不是浮点
+
+`quantum.all_aligned` 还是个**变更探针**：一旦 `n_misaligned > 0`，
+说明平台改了计时方式（比如重复次数变了），之前的横向比较全部失效。
+
+### 赛题上下文
+
+`with_context=true` 时：
+
+```json
+{
+  "problem": {"total_submissions": 27900},
+  "contest": {
+    "n_teams": 940,
+    "score_distribution": {
+      "max":1797.44,"p99":1689.64,"p90":1312.76,"p75":993.66,
+      "p50_median":622.68,"p25":193.36,"p10":0.0,"min":0.0,
+      "mean":641.74,"stdev":478.32
+    },
+    "score_of_rank": {"top1":1797.44,"top3":1771.17,"top10":1689.64,
+                      "top25":1579.16,"top50":1476.74,"top100":1307.57},
+    "my_team": {
+      "score":925.51,"estimated_team_rank":283,"percentile_from_top":30.11,
+      "gap_to_top1":871.93,"gap_to_median":302.83,
+      "teams_above_me":282,"teams_below_me":657,
+      "passCount":10,"attemptCount":10,"submissionCount":3509
+    }
+  }
+}
+```
+
+这个不告诉你"这次提交好不好"，但告诉你**"还差多少分才有意义"**。
+
+---
+
+## 四、参数缺口
+
+在 [`docs/PARAM_GAP.md`](docs/PARAM_GAP.md) 里逐项列了 **17 项拿不到的数据**
+和原因。分三类：
+
+| 类别 | 数量 | 例子 |
+|---|---|---|
+| 平台主动屏蔽 | 5 | 隐藏点的 `time` / `best_time` / `msg`；**别人的 `best_time`**（榜单行不含此字段） |
+| 权限挡住 | 1 | 判题机身份（`judge-machines` → 403 仅管理员） |
+| 接口无此字段 | 11 | 队列等待时间、设备频率/温度、每元素精度误差、批次边界时间戳 |
+
+**最该补的不是"更多字段"，而是 tbest 漂移检测** ——
+`best_time` 会不会随别人提交刷新，决定历史分数能否横向比较。这版没做。
+
+---
+
+## 五、测试
+
+```bash
+PYTHONPATH=. python3 tests/test_mock.py    # 72/72  mock 全链路（不碰真平台）
+PYTHONPATH=. python3 tests/test_real.py    # 62/62  真实平台响应（参数完整性）
+```
+
+`test_real` 校验的是：33 项单点字段齐不齐、量化是否 180/180 对齐、
+隐藏点是否诚实为 null、聚合统计是否 8 项俱全、每批切片 10 批、
+隐藏反推是否与总分精确自洽、完整返回体积。
+
+---
+
+## 六、平台行为备忘
+
+```
+冷却        180s，全局（跨题目、跨提交）
+配额        50/天/账号，UTC 16:00 重置
+榜分        提交详情不含 score，只从 /api/problems/{pid}/ranking?q=<nickname> 取
+ranking_submission_mode = latest   —— 失败的提交会覆盖榜单，把好分**清零**
+隐藏点      只回 {status:"Hidden"}，time/best_time/msg 全 null
+time 粒度   恒为 1/6000 µs 的整数倍
+best_time   只在"自己某次提交的详情"里有；榜单行没有
+登录        /api/users/login 返回 200 但不签发 cookie（实测）→ 靠注入 cookie
+```
