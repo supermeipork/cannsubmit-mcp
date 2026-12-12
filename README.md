@@ -337,7 +337,41 @@ score = 2 × (Σvisible term + Σhidden term)
 
 ---
 
-## 五、参数缺口
+## 五、登录与明文账号（重要修正）
+
+**之前我说"登录不签发 cookie"是错的。** 原因是两个 bug 叠加：
+
+1. 请求体字段名错了。前端用的是
+   ```json
+   {"loginType":"email","account":"<邮箱或手机号>","password":"...","captchaId":"...","captchaCode":"..."}
+   ```
+   我发的是 `{"email": ...}`。服务端对旧字段仍回 200 + user 对象，但不签发 cookie。
+
+2. 响应里有**两个** `Set-Cookie`：
+   ```
+   [0] cannjudge_auth=; Path=/api/submissions; Expires=1970      ← 清空旧路径，丢弃
+   [1] cannjudge_auth=eyJ1aWQiOi...; Path=/api; Max-Age=604800   ← 真正的 cookie
+   ```
+   `dict(resp.headers)` 会合并同名头只留一个，我正好只看到清空那条。
+
+修完之后：**明文邮箱+密码 → 7 天有效 cookie，全自动。**
+
+```
+账号             登录   nickname        ID       cookie 剩余
+主账号           OK    meipork         891      604795 s
+农场 17990       OK    cjgajjmdr       17990    604795 s
+农场 18013       OK    cjuhcsfql       18013    604796 s
+农场 18015       OK    cjczsvpiy       18015    604797 s
+泄露 16976       OK    cannDev2026     16976    604797 s
+泄露 16977       OK    cannDev2026b    16977    604797 s
+```
+
+所以新环境部署只需要在 config 里填 `account` + `password`，不用手工复制 cookie。
+cookie 快过期时 `Client.cookie()` 会自动重新登录。
+
+---
+
+## 六、参数缺口
 
 在 [`docs/PARAM_GAP.md`](docs/PARAM_GAP.md) 里逐项列了 **17 项拿不到的数据**
 和原因。分三类：
@@ -353,7 +387,7 @@ score = 2 × (Σvisible term + Σhidden term)
 
 ---
 
-## 六、测试
+## 七、测试
 
 ```bash
 PYTHONPATH=. python3 tests/test_mock.py    # 72/72  mock 全链路（不碰真平台）
@@ -366,7 +400,7 @@ PYTHONPATH=. python3 tests/test_real.py    # 62/62  真实平台响应（参数�
 
 ---
 
-## 七、平台行为备忘
+## 八、平台行为备忘
 
 ```
 冷却        180s，全局（跨题目、跨提交）
@@ -376,5 +410,5 @@ ranking_submission_mode = latest   —— 失败的提交会覆盖榜单，把�
 隐藏点      只回 {status:"Hidden"}，time/best_time/msg 全 null
 time 粒度   恒为 1/6000 µs 的整数倍
 best_time   只在"自己某次提交的详情"里有；榜单行没有
-登录        /api/users/login 返回 200 但不签发 cookie（实测）→ 靠注入 cookie
+登录        /api/users/login 会签发 cookie（见下节，之前的结论是错的）
 ```

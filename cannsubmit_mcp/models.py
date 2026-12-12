@@ -370,7 +370,9 @@ class Submission:
 
     @property
     def failed(self) -> list[Case]:
-        return [c for c in self.visible if c.testcase_status not in ("Pass",)]
+        """真正失败的可见点（不含 Skipped —— 那是前面失败后没再跑）."""
+        return [c for c in self.visible
+                if c.testcase_status not in ("Pass", "Skipped")]
 
     # ═════════════════════════════════════ 聚合
 
@@ -672,8 +674,18 @@ class Submission:
                 "所以拿不到具体报错。只能靠本地用例覆盖来复现。"
             )
             out["suspected_location"] = "隐藏点（不可见）"
+        elif fail and all(c.precision_ratio == 0 for c in fail):
+            out["diagnosis"] = (
+                f"{len(fail)} 个可见点判定为 {self.status}，precision_ratio 全为 0，"
+                "且平台**不下发 msg**。说明输出值与参考值不符（不是崩溃、不是超时）。"
+                "平台只给 0/1 的聚合精度比，不给逐元素误差，"
+                "必须用本地 50 个用例复现才能定位到具体元素。"
+            )
         else:
-            out["diagnosis"] = "没有可见点 msg，无法定位"
+            out["diagnosis"] = (
+                f"{len(fail)} 个可见点判定为 {self.status}，平台未下发 msg。"
+                "只能靠本地复现。"
+            )
 
         if self.status == "Wrong Answer":
             pr = [c.precision_ratio for c in self.visible if c.precision_ratio is not None]

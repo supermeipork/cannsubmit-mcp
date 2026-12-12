@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import urllib.error
@@ -35,6 +35,10 @@ class Response:
     headers: dict[str, str]
     elapsed: float
     attempts: int
+    set_cookies: list[str] = field(default_factory=list)
+    """全部 Set-Cookie 原值。注意 dict(headers) 会合并同名头，
+    只留最后一个 —— 登录接口会同时下发「清空 /api/submissions 路径的旧 cookie」
+    和「真正的 /api 路径新 cookie」，必须用 get_all 才拿得全。"""
 
 
 class HttpClient:
@@ -106,7 +110,8 @@ class HttpClient:
                     body = _parse(raw)
                     err = classify(resp.status, body)
                     if err is None:
-                        return Response(resp.status, body, dict(resp.headers), elapsed, attempt)
+                        return Response(resp.status, body, dict(resp.headers), elapsed,
+                                        attempt, list(resp.headers.get_all("Set-Cookie") or []))
                     last_err = err
             except urllib.error.HTTPError as e:
                 elapsed = time.time() - t0

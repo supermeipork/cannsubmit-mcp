@@ -171,7 +171,8 @@ class CJClient:
         return ck
 
     def _login(self, lane: Lane) -> str:
-        ck = self.auth.login(lane.account.email, lane.account.password)
+        ck = self.auth.login(lane.account.email or lane.account.uid,
+                            lane.account.password)
         self._cookie_cache[lane.name] = ck
         lane.account.cookie = ck
         uid = parse_cookie(ck).uid
@@ -418,6 +419,13 @@ class CJClient:
             "score": None, "submit_at": t_submit, "result_at": None,
             "n_cases": 0, "n_pass": 0, "result_json": None,
         })
+        # 回执侧信息单独存，result() 时补回（否则 client 块会全是 null）
+        self.store.event(lane.name, "submit_receipt", {
+            "sid": sid, "ack_at": t_ack, "ack_latency_ms": round((t_ack - t_submit) * 1000, 1),
+            "n_files": meta["n_files"], "n_bytes": meta["n_bytes"],
+            "quota_used_before": q.used, "quota_limit": q.limit, "quota_reset_at": q.reset_at,
+            "http_attempts": r.attempts,
+        })
 
         return {
             "ok": True,
@@ -518,6 +526,7 @@ class CJClient:
             self._fill(sub, r.body or {})
 
         sub.result_at = time.time()
+        self._restore_receipt(sub, lane.name)
         if sub.submit_at is None:
             rec = self.store.get_submission(sub.sid)
             sub.recorded_submit_at = (rec or {}).get("submit_at")
@@ -551,6 +560,32 @@ class CJClient:
         return sub
 
     # ───────────────────────────── 内部
+
+    def _restore_receipt(self, sub: Submission, lane: str) -> None:
+        """从 events 表把 submit 阶段的回执信息补回来."""
+        try:
+            evs = self.store.events(200)
+        except Exception:  # noqa: BLE001
+            return
+        for e in evs:
+            if e.get("kind") != "submit_receipt" or not e.get("detail"):
+                continue
+            try:
+                d = json.loads(e["detail"])
+            except Exception:  # noqa: BLE001
+                continue
+            if d.get("sid") != sub.sid:
+                continue
+            sub.ack_at = d.get("ack_at")
+            sub.n_files = d.get("n_files") or 0
+            sub.n_bytes = d.get("n_bytes") or 0
+            sub.quota_used_before = d.get("quota_used_before")
+            sub.quota_limit = d.get("quota_limit")
+            sub.quota_reset_at = d.get("quota_reset_at") or ""
+            rec = self.store.get_submission(sub.sid) or {}
+            sub.payload_sha256 = sub.payload_sha256 or (rec.get("payload_sha") or "")
+            sub.n_files = sub.n_files or 0
+            return
 
     def _fill(self, sub: Submission, body: dict[str, Any]) -> None:
         b = body

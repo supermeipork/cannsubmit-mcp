@@ -105,10 +105,20 @@ class Authenticator:
             raise AuthError(f"验证码接口异常: {str(b)[:200]}")
         return str(cid), _solve_captcha(svg)
 
-    def login(self, email: str, password: str) -> str:
-        """返回新的 cookie 值（不含前缀）."""
-        if not email or not password:
-            raise ConfigError("自动登录需要 email + password")
+    def login(self, account: str, password: str) -> str:
+        """返回新的 cookie 值（不含前缀）.
+
+        请求体必须用前端那套字段名（实测）：
+            {loginType, account, password, captchaId, captchaCode}
+        用 {email, ...} 会返回 200 + user 对象但**不签发 cookie**。
+
+        响应会下发**两个** Set-Cookie：
+            [0] cannjudge_auth=; Path=/api/submissions   （清空旧路径，丢弃）
+            [1] cannjudge_auth=<真值>; Path=/api; Max-Age=604800  （这才是要的）
+        所以必须遍历全部 Set-Cookie，取第一个非空值。
+        """
+        if not account or not password:
+            raise ConfigError("自动登录需要 account + password")
 
         last: Exception | None = None
         for attempt in range(4):
@@ -117,28 +127,36 @@ class Authenticator:
                 if not code:
                     time.sleep(1.5)
                     continue
+                # 手机号 / 纯数字 -> phone，否则 email
+                login_type = "phone" if (
+                    re.fullmatch(r"1\d{10}", account) or re.fullmatch(r"\d{6,15}", account)
+                ) else "email"
                 r = self.http.post(
                     "/api/users/login",
                     json_body={
-                        "email": email,
+                        "loginType": login_type,
+                        "account": account,
                         "password": password,
                         "captchaId": cid,
                         "captchaCode": code,
                     },
                     retries=1,
+                    headers={"Origin": self.base_url, "Referer": self.base_url + "/login"},
                 )
                 body = r.body or {}
-                ck = _extract_cookie(r.headers) or _cookie_from_body(body)
+                ck = _pick_cookie(r.set_cookies) or _extract_cookie(r.headers) \
+                    or _cookie_from_body(body)
                 if ck:
                     return ck
                 token = ((body.get("data") or {}) if isinstance(body, dict) else {}).get("token")
                 if isinstance(token, str) and token.count(".") >= 1:
                     return token
                 raise AuthError(
-                    "登录接口返回 200 但**未签发 cannjudge_auth cookie**"
-                    "（实测：只回了 user 对象 + 一条清空 /api/submissions 路径的 Set-Cookie）。"
-                    "平台不支持用密码换 cookie，请从浏览器 devtools 复制 cookie 后用 cj_set_cookie。",
-                    detail={"body_keys": sorted(body.keys()) if isinstance(body, dict) else None},
+                    "登录返回 200 但没有非空的 cannjudge_auth cookie",
+                    detail={
+                        "set_cookies": r.set_cookies,
+                        "body_keys": sorted(body.keys()) if isinstance(body, dict) else None,
+                    },
                 )
             except Exception as e:  # noqa: BLE001
                 last = e
@@ -163,6 +181,23 @@ class Authenticator:
             "nickname": prof.get("nickname"),
             "stats": b.get("stats") or {},
         }
+
+
+def _pick_cookie(set_cookies: list[str]) -> str:
+    """从全部 Set-Cookie 里挑出**非空**的 cannjudge_auth 值.
+
+    登录会同时下发一条 `cannjudge_auth=; Path=/api/submissions`（清空旧路径）
+    和一条 `cannjudge_auth=<真值>; Path=/api`。前者值为空，必须跳过。
+    """
+    for raw in set_cookies or []:
+        for part in str(raw).split(";"):
+            part = part.strip()
+            if not part.startswith("cannjudge_auth="):
+                continue
+            val = part.split("=", 1)[1].strip()
+            if val:
+                return val
+    return ""
 
 
 def _extract_cookie(headers: dict[str, str]) -> str:
