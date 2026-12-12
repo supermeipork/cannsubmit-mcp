@@ -763,6 +763,13 @@ class Submission:
                 "value": _r(self.score, 4),
                 "max": TOTAL_MAX,
                 "source": self.score_source or None,
+                "available": self.score is not None,
+                "reason_unavailable": None if self.score is not None else (
+                    "提交详情不含 score；榜单接口也没查到本账号记录。"
+                    "常见原因：该账号在 team 制赛题里没有队伍，"
+                    "提交会被判题并返回逐点耗时，但不进入排行榜，"
+                    "因此拿不到榜分、也无法反推隐藏点聚合。"
+                ),
             },
 
             # ── 计数 ──
