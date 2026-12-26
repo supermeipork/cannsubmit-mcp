@@ -1,5 +1,11 @@
 # CANNSubmit MCP
 
+**Submit once, keep the receipt.** An agent can come back later with the same submission ID and check the verdict, even from a new process.
+
+<p align="center">
+  <a href="tests/test_mock.py#L205-L231" title="Read the local mock test"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://cdn.jsdelivr.net/gh/supermeipork/cannsubmit-mcp@49fac809dae5dde789044ab3d1a003f713324935/docs/still/receipt.svg"><img width="100%" src="https://cdn.jsdelivr.net/gh/supermeipork/cannsubmit-mcp@49fac809dae5dde789044ab3d1a003f713324935/docs/receipt.svg" alt="Submit the files once, save the returned sid and check the result with the same sid. Mock example. 点击查看本地模拟测试。"></picture></a>
+</p>
+
 **判题超时了，智能体应该重试哪一步？** 如果已经拿到提交编号 `sid`，就用它查进度。重新上传相同代码可能再次消耗配额。
 
 这个 Python 服务把 CANNJudge 的异步任务拆成两个 MCP 工具。提交和判题可以跨进程完成，客户端只需保留回执。
@@ -13,7 +19,9 @@
 
 ## 本地跑一遍
 
-在 Linux 上使用 Python 3.12，从仓库根目录执行。这个测试只用标准库和本机 HTTP 服务，无需安装 MCP SDK、登录账户或消耗比赛配额。
+The illustration follows a local mock test. Run it from the repository root on Linux with Python 3.12. It uses a local HTTP server and never submits to the real judge.
+
+从仓库根目录执行。这个测试只用标准库和本机 HTTP 服务，无需安装 MCP SDK、登录账户或消耗比赛配额。
 
 ```bash
 python3 -m tests.test_mock
