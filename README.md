@@ -10,10 +10,8 @@
 
 这个 Python 服务把 CANNJudge 的异步任务拆成两个 MCP 工具。提交和判题可以跨进程完成，客户端只需保留回执。
 
-| 工具 | 调用时机 | 关键返回值 |
-| --- | --- | --- |
-| [`submit(files, ...)`](cannsubmit_mcp/client.py#L333-L464) | 有新代码需要评测时 | `sid`、文件指纹、配额估计、冷却时间 |
-| [`result(sid, ...)`](cannsubmit_mcp/client.py#L466-L559) | 查询进度或获取终态时 | 状态、测点耗时、失败信息、可选榜单上下文 |
+1. [`submit(files, ...)`](cannsubmit_mcp/client.py#L333-L464) 提交新代码，返回 `sid`、文件指纹、配额估计和冷却时间。
+2. [`result(sid, ...)`](cannsubmit_mcp/client.py#L466-L559) 按编号查进度，读取状态、测点耗时和失败信息。需要对照榜单时，还可以请求榜单上下文。
 
 [工具定义](cannsubmit_mcp/server.py) · [本地测试](tests/test_mock.py) · [真实提交复盘](docs/LIVE_VALIDATION.md) · [字段与限制](docs/PARAM_GAP.md)
 
